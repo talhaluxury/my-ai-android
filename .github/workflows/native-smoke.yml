@@ -1,0 +1,35 @@
+name: Native smoke test
+
+# Manual. Builds REAL llama.cpp on the runner and runs the offline engine core against a small GGUF model.
+# This is the check that the JNI-free core matches the real llama.cpp API. It does not test the Android app.
+on:
+  workflow_dispatch:
+    inputs:
+      llama_ref:
+        description: "llama.cpp tag to build against (bNNNN). Empty = default branch."
+        required: false
+        default: ""
+      model_url:
+        description: "Direct https link to a small .gguf instruct model (your choice; check its licence)."
+        required: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch llama.cpp
+        env:
+          LLAMA_CPP_REF: ${{ github.event.inputs.llama_ref }}
+        run: ./scripts/setup-llama.sh
+      - name: Build engine core + llama.cpp (host)
+        run: |
+          cmake -S inference/llama/src/test/cpp/smoke -B build/smoke -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/smoke -j 4
+      - name: Download model
+        env:
+          MODEL_URL: ${{ github.event.inputs.model_url }}
+        run: curl -fL --retry 3 -o model.gguf "$MODEL_URL"
+      - name: Run smoke test
+        run: build/smoke/myai_smoke model.gguf

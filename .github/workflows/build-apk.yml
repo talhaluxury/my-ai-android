@@ -1,0 +1,87 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      llama_ref:
+        description: "llama.cpp tag to build against (release tags look like b1234). Empty = default branch."
+        required: false
+        default: ""
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+
+      - name: Install Android SDK, NDK and CMake
+        run: ./scripts/setup-sdk.sh
+
+      - name: Fetch llama.cpp
+        env:
+          LLAMA_CPP_REF: ${{ github.event.inputs.llama_ref }}
+        run: ./scripts/setup-llama.sh
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyAI-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      # On failure, keep the compiler/KSP/CMake reports so the error can be read without re-running.
+      - name: Upload build reports (failure only)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyAI-build-reports
+          if-no-files-found: ignore
+          path: |
+            **/build/reports/**
+            **/build/outputs/logs/**
+            inference/llama/.cxx/**/*.log
+
+      # Release build only when a version tag is pushed AND signing secrets exist.
+      - name: Decode keystore
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "No keystore secret; skipping release build."; exit 0; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        if: startsWith(github.ref, 'refs/tags/v') && env.KEYSTORE_PATH != ''
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && env.KEYSTORE_PATH != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/release/*.apk

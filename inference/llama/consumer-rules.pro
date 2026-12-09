@@ -1,0 +1,2 @@
+-keep class com.myai.inference.llama.LlamaBridge { *; }
+-keepclasseswithmembernames class * { native <methods>; }

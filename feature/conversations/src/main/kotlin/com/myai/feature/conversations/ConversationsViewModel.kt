@@ -1,0 +1,59 @@
+package com.myai.feature.conversations
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.myai.core.domain.ConversationRepository
+import com.myai.core.domain.ModelRepository
+import com.myai.core.domain.SettingsRepository
+import com.myai.core.model.Conversation
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class ConversationsUiState(
+    val conversations: List<Conversation> = emptyList(),
+    val query: String = "",
+    val hasModels: Boolean = true,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class ConversationsViewModel @Inject constructor(
+    private val repo: ConversationRepository,
+    models: ModelRepository,
+    private val settings: SettingsRepository,
+) : ViewModel() {
+
+    private val query = MutableStateFlow("")
+
+    val state: StateFlow<ConversationsUiState> = combine(
+        query.flatMapLatest { q -> if (q.isBlank()) repo.observeAll() else repo.search(q) },
+        query,
+        models.observeInstalled().map { it.isNotEmpty() },
+    ) { list, q, hasModels -> ConversationsUiState(list, q, hasModels) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ConversationsUiState())
+
+    fun setQuery(q: String) {
+        query.value = q
+    }
+
+    fun newChat(onCreated: (String) -> Unit) {
+        viewModelScope.launch {
+            val c = repo.create(settings.settings.first().defaultModelId)
+            onCreated(c.id)
+        }
+    }
+
+    fun rename(id: String, title: String) = viewModelScope.launch { repo.rename(id, title) }
+    fun setPinned(id: String, pinned: Boolean) = viewModelScope.launch { repo.setPinned(id, pinned) }
+    fun delete(id: String) = viewModelScope.launch { repo.delete(id) }
+}

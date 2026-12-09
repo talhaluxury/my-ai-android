@@ -1,0 +1,12 @@
+*.iml
+.gradle/
+build/
+local.properties
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.keystore
+*.jks
+# llama.cpp is fetched by scripts/setup-llama.sh (or add it as a git submodule)
+inference/llama/src/main/cpp/llama.cpp/
