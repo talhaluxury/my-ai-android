@@ -10,6 +10,8 @@ object NativeCodes {
     const val OUT_OF_MEMORY = 3
     const val INVALID_MODEL = 4
     const val FAILED = 5
+    const val NO_VISION = 6
+    const val IMAGE_FAILED = 7
 }
 
 data class NativeError(val code: Int, val message: String)
@@ -31,6 +33,12 @@ object NativeErrorMapper {
             )
             NativeCodes.INVALID_MODEL -> InferenceError.Unsupported(
                 text.ifBlank { "This file is not a usable GGUF model." },
+            )
+            NativeCodes.NO_VISION -> InferenceError.Unsupported(
+                text.ifBlank { "This model cannot look at images (no vision file loaded)." },
+            )
+            NativeCodes.IMAGE_FAILED -> InferenceError.Unsupported(
+                text.ifBlank { "The image could not be processed. Try a smaller or different picture." },
             )
             NativeCodes.CANCELLED -> InferenceError.Unknown("Generation was cancelled.")
             else -> when {

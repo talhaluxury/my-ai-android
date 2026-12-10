@@ -23,9 +23,15 @@ object ServerUrlPolicy {
     }
 
     internal fun isLocalHost(host: String): Boolean {
-        if (host == "localhost" || host.endsWith(".local") || !host.contains('.')) return true
-        val p = host.split('.').mapNotNull { it.toIntOrNull() }
-        if (p.size != 4) return false
+        val h = host.removePrefix("[").removeSuffix("]")
+        // IPv6: loopback, link-local (fe80::/10) and unique-local (fc00::/7) only.
+        if (':' in h) return h == "::1" || Regex("^(fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):").containsMatchIn(h)
+        if (h == "localhost" || h.endsWith(".local")) return true
+        // A bare machine name is local; a bare number is another way to write a public IPv4 address.
+        if ('.' !in h) return h.any { it.isLetter() } && !h.startsWith("0x")
+        val labels = h.split('.')
+        if (labels.size != 4) return false
+        val p = labels.map { it.toIntOrNull()?.takeIf { n -> n in 0..255 } ?: return false }
         return p[0] == 10 || p[0] == 127 ||
             (p[0] == 192 && p[1] == 168) ||
             (p[0] == 172 && p[1] in 16..31) ||

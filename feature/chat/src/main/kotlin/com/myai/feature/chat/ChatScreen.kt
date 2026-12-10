@@ -1,7 +1,30 @@
 package com.myai.feature.chat
 
+import com.myai.core.ui.ConfirmDialog
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.core.app.ActivityCompat
+import com.myai.core.ui.AttachmentThumbnail
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -94,9 +117,19 @@ fun ChatScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showPicker by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) vm.startListening()
+        if (granted) {
+            vm.startListening()
+        } else {
+            // After a refusal Android still offers a rationale the first time; once it does not, only Settings can help.
+            val activity = context.findActivity()
+            val permanent = activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+            vm.onMicPermissionDenied(permanent)
+        }
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.attachImage(uri.toString())
@@ -130,21 +163,65 @@ fun ChatScreen(
                         )
                     }
                 },
+                actions = {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Rounded.MoreVert, "Chat options") }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Clear conversation", color = MaterialTheme.colorScheme.error) },
+                                enabled = state.messages.isNotEmpty(),
+                                onClick = { menuOpen = false; confirmClear = true },
+                            )
+                        }
+                    }
+                },
             )
         },
         bottomBar = {
             Surface(color = MaterialTheme.colorScheme.background) {
                 Column(Modifier.navigationBarsPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    state.notice?.let { note ->
+                        InlineBanner(
+                            note,
+                            BannerKind.INFO,
+                            Modifier.widthIn(max = Spacing.contentMaxWidth).padding(horizontal = 12.dp, vertical = 4.dp),
+                            onDismiss = vm::dismissNotice,
+                        )
+                    }
                     state.error?.let { err ->
+                        val actionLabel = when (state.errorAction) {
+                            ErrorAction.OPEN_APP_SETTINGS -> "Open settings"
+                            ErrorAction.OPEN_MODELS -> "Open Models"
+                            ErrorAction.RETRY -> "Retry"
+                            null -> null
+                        }
                         InlineBanner(
                             err,
                             BannerKind.ERROR,
                             Modifier.widthIn(max = Spacing.contentMaxWidth).padding(horizontal = 12.dp, vertical = 4.dp),
                             onDismiss = vm::dismissError,
+                            actionLabel = actionLabel,
+                            onAction = when (state.errorAction) {
+                                ErrorAction.OPEN_APP_SETTINGS -> {
+                                    { context.openAppSettings(); vm.dismissError() }
+                                }
+                                ErrorAction.OPEN_MODELS -> {
+                                    { vm.dismissError(); onOpenModels() }
+                                }
+                                ErrorAction.RETRY -> {
+                                    { vm.regenerateLast() }
+                                }
+                                null -> null
+                            },
                         )
                     }
-                    if (state.listening) {
-                        Text("Listening…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                    if (state.voiceStage != VoiceStage.IDLE) {
+                        VoiceStatusBar(
+                            stage = state.voiceStage,
+                            onStop = vm::stopListening,
+                            onCancel = vm::cancelListening,
+                            modifier = Modifier.widthIn(max = Spacing.contentMaxWidth).padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
                     }
                     ChatComposer(
                         value = state.input,
@@ -154,13 +231,18 @@ fun ChatScreen(
                         isGenerating = state.isGenerating,
                         modifier = Modifier.widthIn(max = Spacing.contentMaxWidth).padding(horizontal = 12.dp, vertical = 8.dp),
                         attachments = state.pendingAttachments.mapIndexed { i, a -> a.id to "Image ${i + 1}" },
+                        attachmentPaths = state.pendingAttachments.associate { it.id to it.localPath },
                         onRemoveAttachment = vm::removeAttachment,
-                        onAttach = if (state.activeModel?.supportsImages == true) {
-                            { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                        } else null,
+                        // Always offered: with a model that cannot see, tapping explains why instead of hiding the feature.
+                        onAttach = {
+                            vm.requestImagePicker {
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        },
+                        attachDimmed = state.imageUnavailableReason != null,
                         onMic = if (state.micAvailable) {
                             {
-                                if (state.listening) {
+                                if (state.voiceStage != VoiceStage.IDLE) {
                                     vm.stopListening()
                                 } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                                     PackageManager.PERMISSION_GRANTED
@@ -171,7 +253,7 @@ fun ChatScreen(
                                 }
                             }
                         } else null,
-                        listening = state.listening,
+                        listening = state.voiceStage == VoiceStage.LISTENING,
                     )
                 }
             }
@@ -199,8 +281,13 @@ fun ChatScreen(
                             message = m,
                             isLastAssistant = m.id == lastAssistantId && !state.isGenerating,
                             speaking = state.speakingMessageId == m.id,
+                            paused = state.speakingMessageId == m.id && state.speechPaused,
+                            canPause = state.speechCanPause,
                             onSpeak = { vm.toggleSpeak(m) },
+                            onPause = vm::pauseSpeaking,
+                            onResume = vm::resumeSpeaking,
                             onRegenerate = vm::regenerateLast,
+                            onSaveToMemory = if (state.memoryEnabled) ({ vm.saveToMemory(m) }) else null,
                         )
                     }
                 }
@@ -208,6 +295,14 @@ fun ChatScreen(
         }
     }
 
+    if (confirmClear) {
+        ConfirmDialog(
+            "Clear this conversation?",
+            "All messages in this chat will be deleted. The chat itself and your saved memory notes stay.",
+            "Clear",
+            { confirmClear = false },
+        ) { vm.clearChat(); confirmClear = false }
+    }
     if (showPicker) {
         ModelPickerSheet(
             models = state.models,
@@ -296,20 +391,26 @@ private fun MessageItem(
     message: Message,
     isLastAssistant: Boolean,
     speaking: Boolean,
+    paused: Boolean,
+    canPause: Boolean,
     onSpeak: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onRegenerate: () -> Unit,
+    onSaveToMemory: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     if (message.role == Role.USER) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (message.attachments.isNotEmpty()) {
-                Text(
-                    "${message.attachments.size} image" + if (message.attachments.size > 1) "s" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    message.attachments.forEach { AttachmentThumbnail(it.localPath, 112.dp) }
+                }
             }
             UserBubble(message.content)
+            if (onSaveToMemory != null) {
+                MessageAction(Icons.Rounded.BookmarkAdd, "Save to memory", onSaveToMemory)
+            }
         }
         return
     }
@@ -338,6 +439,13 @@ private fun MessageItem(
         if (message.status != MessageStatus.STREAMING && message.content.isNotEmpty()) {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 MessageAction(Icons.Rounded.ContentCopy, "Copy", { clipboard.setText(AnnotatedString(message.content)) })
+                if (speaking && canPause) {
+                    if (paused) {
+                        MessageAction(Icons.Rounded.PlayArrow, "Resume reading", onResume, active = true)
+                    } else {
+                        MessageAction(Icons.Rounded.Pause, "Pause reading", onPause, active = true)
+                    }
+                }
                 MessageAction(
                     if (speaking) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
                     if (speaking) "Stop speaking" else "Read aloud",
@@ -355,5 +463,48 @@ private fun MessageItem(
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Voice input status
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun VoiceStatusBar(stage: VoiceStage, onStop: () -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier) {
+    val label = when (stage) {
+        VoiceStage.STARTING -> "Starting the microphone…"
+        VoiceStage.LISTENING -> "Listening… speak now"
+        VoiceStage.PROCESSING -> "Working out what you said…"
+        VoiceStage.IDLE -> ""
+    }
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (stage == VoiceStage.LISTENING) {
+                Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+            } else {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            }
+            Text(label, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
+            if (stage == VoiceStage.LISTENING) TextButton(onClick = onStop) { Text("Done") }
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun Context.openAppSettings() {
+    try {
+        startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    } catch (e: android.content.ActivityNotFoundException) {
+        // no settings app: nothing more to do
     }
 }

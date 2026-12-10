@@ -12,3 +12,10 @@ g++ -std=c++17 -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame
   -I"$T/stub" -I"$CPP" \
   "$CPP/engine_core.cpp" "$T/stub/llama_stub.cpp" "$T/engine_core_test.cpp" -o "$OUT"
 "$OUT"
+
+# Image path (engine_core.cpp compiled with -DMYAI_VISION) against stubs of llama.h and libmtmd.
+OUTV="${TMPDIR:-/tmp}/myai_native_vision_test"
+g++ -std=c++17 -g -O1 -Wall -Wextra -DMYAI_VISION -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+  -I"$T/stub" -I"$CPP" \
+  "$CPP/engine_core.cpp" "$T/stub/llama_stub.cpp" "$T/stub/mtmd_stub.cpp" "$T/vision_core_test.cpp" -o "$OUTV"
+"$OUTV"

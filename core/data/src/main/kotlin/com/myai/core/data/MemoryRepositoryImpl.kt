@@ -22,10 +22,26 @@ class MemoryRepositoryImpl @Inject constructor(
     override suspend fun add(content: String) {
         val text = content.trim()
         if (text.isEmpty()) return
-        dao.upsert(MemoryFactEntity(Ids.new(), text.take(300), null, true, System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        dao.upsert(MemoryFactEntity(Ids.new(), text.take(MAX_LENGTH), null, true, now, now))
     }
+
+    override suspend fun update(id: String, content: String) {
+        val text = content.trim()
+        if (text.isEmpty()) return
+        dao.updateContent(id, text.take(MAX_LENGTH), System.currentTimeMillis())
+    }
+
+    override suspend fun count(): Int = dao.count()
+
+    override suspend fun hasSame(content: String, exceptId: String): Boolean =
+        dao.countSame(content.trim(), exceptId) > 0
 
     override suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled)
     override suspend fun delete(id: String) = dao.delete(id)
     override suspend fun deleteAll() = dao.deleteAll()
+
+    private companion object {
+        const val MAX_LENGTH = 300
+    }
 }

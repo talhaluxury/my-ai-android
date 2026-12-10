@@ -1,5 +1,6 @@
 package com.myai.core.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -17,6 +18,10 @@ data class ConversationEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val archived: Boolean = false,
+    /** Added in DB v2. */
+    val summary: String? = null,
+    /** Added in DB v2. */
+    @ColumnInfo(defaultValue = "0") val summarizedUpTo: Long = 0,
 )
 
 @Entity(
@@ -102,6 +107,15 @@ data class MemoryFactEntity(
     val sourceMessageId: String?,
     val enabled: Boolean,
     val createdAt: Long,
+    /** Added in DB v2. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0,
+)
+
+/** Row returned by the message search query; the excerpt is cut in SQL so whole messages are never loaded. */
+data class MessageHitRow(
+    val conversationId: String,
+    val title: String,
+    val snippet: String,
 )
 
 data class MessageWithAttachments(

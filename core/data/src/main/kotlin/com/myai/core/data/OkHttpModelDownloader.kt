@@ -33,6 +33,7 @@ class OkHttpModelDownloader @Inject constructor(
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .followSslRedirects(false) // never downgrade https to http
         .build()
 
     override fun download(url: String, sha256: String?): Flow<DownloadState> = flow {
@@ -42,12 +43,17 @@ class OkHttpModelDownloader @Inject constructor(
         }
         val dir = File(context.filesDir, "models").apply { mkdirs() }
         val name = fileNameFrom(url)
-        val part = File(dir, "$name.part")
+        val part = File(dir, "${url.hashCode()}_$name.part") // never resume another link's file
         val existing = if (part.exists()) part.length() else 0L
 
-        val request = Request.Builder().url(url).apply {
-            if (existing > 0) header("Range", "bytes=$existing-")
-        }.build()
+        val request = try {
+            Request.Builder().url(url).apply {
+                if (existing > 0) header("Range", "bytes=$existing-")
+            }.build()
+        } catch (e: IllegalArgumentException) {
+            emit(DownloadState.Failed("That is not a valid download link."))
+            return@flow
+        }
         val call = client.newCall(request)
         val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
         try {
@@ -69,6 +75,10 @@ class OkHttpModelDownloader @Inject constructor(
                 val resumed = resp.code == 206
                 val bodyLen = body.contentLength()
                 val total = if (bodyLen > 0) bodyLen + (if (resumed) existing else 0L) else -1L
+                if (bodyLen > 0 && bodyLen > dir.usableSpace) {
+                    emit(DownloadState.Failed("Not enough free storage for this model."))
+                    return@flow
+                }
                 var done = if (resumed) existing else 0L
                 var lastEmit = 0L
                 FileOutputStream(part, resumed).use { out ->

@@ -6,6 +6,7 @@ import com.myai.core.model.GenerationStats
 import com.myai.core.model.Lang
 import com.myai.core.model.MemoryFact
 import com.myai.core.model.Message
+import com.myai.core.model.MessageHit
 import com.myai.core.model.MessageStatus
 import com.myai.core.model.ModelInfo
 import com.myai.core.model.ModelSource
@@ -13,10 +14,15 @@ import com.myai.core.model.Provider
 import com.myai.core.model.Role
 
 fun ConversationEntity.toModel() =
-    Conversation(id, title, modelId, systemPrompt, pinned, createdAt, updatedAt)
+    Conversation(id, title, modelId, systemPrompt, pinned, createdAt, updatedAt, summary, summarizedUpTo)
 
 fun Conversation.toEntity() =
-    ConversationEntity(id, title, modelId, systemPrompt, pinned, createdAt, updatedAt)
+    ConversationEntity(
+        id, title, modelId, systemPrompt, pinned, createdAt, updatedAt,
+        summary = summary, summarizedUpTo = summarizedUpTo,
+    )
+
+fun MessageHitRow.toModel() = MessageHit(conversationId, title, snippet)
 
 fun AttachmentEntity.toModel() = Attachment(id, localPath, mimeType, width, height)
 
@@ -98,4 +104,4 @@ fun ProviderEntity.toModel() = Provider(id, name, baseUrl, secretAlias)
 fun Provider.toEntity() =
     ProviderEntity(id, name, baseUrl, if (secretAlias == null) "NONE" else "BEARER", secretAlias)
 
-fun MemoryFactEntity.toModel() = MemoryFact(id, content, enabled, createdAt)
+fun MemoryFactEntity.toModel() = MemoryFact(id, content, enabled, createdAt, if (updatedAt > 0) updatedAt else createdAt)

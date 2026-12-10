@@ -26,7 +26,20 @@ set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 # devices and make quantised matmuls much faster. Change to "armv8-a" if you hit SIGILL.
 set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod" CACHE STRING "" FORCE)
 
+# Image understanding (optional at build time). Builds libmtmd, llama.cpp's multimodal library. Turn it off
+# with -DMYAI_ENABLE_VISION=OFF (for example if a newer llama.cpp changes the mtmd API); the app then
+# reports clearly that images are not supported. At run time vision still needs a vision GGUF + its mmproj.
+option(MYAI_ENABLE_VISION "Build image understanding (libmtmd)" ON)
+if(MYAI_ENABLE_VISION)
+    set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)   # standalone libmtmd target, no tools/ tree
+    set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)        # video needs an ffmpeg binary: not available on Android
+endif()
+
 add_subdirectory(${LLAMA_DIR} ${CMAKE_CURRENT_BINARY_DIR}/llama-build)
 
 add_library(myai_llama SHARED jni_bridge.cpp engine_core.cpp)
 target_link_libraries(myai_llama PRIVATE llama log android)
+if(MYAI_ENABLE_VISION)
+    target_compile_definitions(myai_llama PRIVATE MYAI_VISION=1)
+    target_link_libraries(myai_llama PRIVATE mtmd)
+endif()

@@ -6,3 +6,11 @@ The binding contracts are code:
 
 Rules: only Flow, suspend functions and immutable data classes cross module boundaries; do not log
 message content or secrets; change a contract only with a PR that updates these files.
+
+## Voice and vision (Agent 6)
+- `VoiceInput.listen(locale, onDeviceOnly): Flow<SpeechEvent>` (Ready, Processing, Partial, Final, Error(code)), `stop()`, `cancel()`.
+- `VoiceOutput.speak(text, lang, options): Flow<TtsEvent>`, `stop()`, `canPause`, `pause()`, `resume()`, `voices()`.
+- `ImagePreprocessor.prepare(uri, maxSidePx)` returns an `Attachment`; `discard(attachment)` deletes its file.
+- `ModelRepository.attachMmproj(modelId, uri)` / `removeMmproj(modelId)`; `ModelInfo.mmprojPath`, `supportsImages`.
+- `ChatTurn.imagePaths` is honoured only by engines whose `capabilities().supportsImages` is true.
+- Native: `LlamaNative.loadMmproj/supportsVision/mediaMarker/setImages`; error codes NO_VISION=6, IMAGE_FAILED=7.

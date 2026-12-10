@@ -63,6 +63,7 @@ class FakeLlamaNative : LlamaNative {
         roles.zip(contents).joinToString("|") { "${it.first}:${it.second}" }
 
     override fun createSession(model: Long, prompt: String, nCtx: Int, nThreads: Int, temperature: Float, topP: Float, seed: Int, maxNew: Int): Long {
+        lastPrompt = prompt
         idx = 0
         return 7L
     }
@@ -82,6 +83,29 @@ class FakeLlamaNative : LlamaNative {
     override fun status(session: Long) = finalStatus
     override fun cancel(session: Long) { cancelled.countDown() }
     override fun free(session: Long) { sessionsFreed.incrementAndGet() }
+
+    // --- vision ---
+    @Volatile var mmprojLoads = 0
+    @Volatile var mmprojOk = true
+    @Volatile var visionCapable = true
+    @Volatile var marker = "<__media__>"
+    @Volatile var imagesOk = true
+    @Volatile var lastPrompt: String? = null
+    val imagesSet = mutableListOf<List<String>>()
+    private var visionModel = -1L
+
+    override fun loadMmproj(model: Long, path: String, nThreads: Int): Boolean {
+        mmprojLoads++
+        if (!mmprojOk) return false
+        visionModel = model
+        return true
+    }
+    override fun supportsVision(model: Long) = visionCapable && model == visionModel
+    override fun mediaMarker() = marker
+    override fun setImages(session: Long, paths: List<String>): Boolean {
+        imagesSet += paths
+        return imagesOk
+    }
 }
 
 class FakeDevice(
@@ -108,6 +132,8 @@ class LlamaEngineTest {
         override suspend fun registerLocalFile(path: String, displayName: String?) = TODO()
         override suspend fun registerRemote(providerId: String, remoteName: String) = TODO()
         override suspend fun remove(modelId: String, deleteFiles: Boolean) = TODO()
+        override suspend fun attachMmproj(modelId: String, mmprojUri: String) = TODO()
+        override suspend fun removeMmproj(modelId: String) = TODO()
     }
     private val settingsRepo = object : SettingsRepository {
         override val settings: Flow<AppSettings> = flowOf(AppSettings())
@@ -161,6 +187,20 @@ class LlamaEngineTest {
         assertEquals("Hello world", events.filterIsInstance<GenerationEvent.Token>().joinToString("") { it.text })
         assertTrue(events.last() is GenerationEvent.Done)
         assertEquals(1, native.sessionsFreed.get())
+    }
+
+    @Test fun cancellationAfterNativeLoadFreesTheModel() = runBlocking {
+        val cancelling = object : SettingsRepository {
+            override val settings: Flow<AppSettings> =
+                kotlinx.coroutines.flow.flow { throw kotlinx.coroutines.CancellationException("stop") }
+            override suspend fun update(transform: (AppSettings) -> AppSettings) = Unit
+        }
+        try {
+            LlamaEngine(modelRepo, cancelling, native, device).load("A")
+            fail("expected cancellation")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            assertEquals(listOf(100L), native.freedModels)
+        }
     }
 
     @Test fun unknownModelFails() = runBlocking {
@@ -312,5 +352,105 @@ class LlamaEngineTest {
         native.meta = native.meta!!.copy(nCtxTrain = 4096)
         e.load("A")
         assertEquals(4096, e.capabilities("A").maxContext)
+    }
+
+    // ---------------------------------------------------------------- vision
+
+    private lateinit var mmproj: File
+    private lateinit var picture: File
+
+    private fun withVisionFiles() {
+        mmproj = File.createTempFile("mmproj", ".gguf").apply { writeBytes("GGUF".toByteArray()); deleteOnExit() }
+        picture = File.createTempFile("pic", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)); deleteOnExit() }
+        modelDb["A"] = modelDb.getValue("A").copy(supportsImages = true, mmprojPath = mmproj.absolutePath)
+    }
+
+    private fun imageRequest(modelId: String = "A", paths: List<String> = listOf(picture.absolutePath)) = GenerationRequest(
+        modelId = modelId,
+        turns = listOf(ChatTurn(Role.SYSTEM, "sys"), ChatTurn(Role.USER, "what is this?", paths)),
+        params = GenerationParams(),
+    )
+
+    @Test fun textRequestNeverLoadsTheProjector() = runBlocking {
+        withVisionFiles()
+        native.pieces = listOf("ok")
+        engine().generate(request()).toList()
+        assertEquals(0, native.mmprojLoads)
+        assertTrue(native.imagesSet.isEmpty())
+    }
+
+    @Test fun imageRequestLoadsProjectorOnceAndPassesMarkersAndFiles() = runBlocking {
+        withVisionFiles()
+        native.pieces = listOf("a cat")
+        val e = engine()
+        val first = e.generate(imageRequest()).toList()
+        assertTrue(first.last() is GenerationEvent.Done)
+        e.generate(imageRequest()).toList()
+        assertEquals("projector must be loaded only once", 1, native.mmprojLoads)
+        assertEquals(listOf(listOf(picture.absolutePath), listOf(picture.absolutePath)), native.imagesSet)
+        assertTrue(native.lastPrompt!!.contains("user:<__media__>\nwhat is this?"))
+        assertTrue(e.capabilities("A").supportsImages)
+    }
+
+    @Test fun modelWithoutMmprojRefusesImagesWithoutPretending() = runBlocking {
+        withVisionFiles()
+        modelDb["A"] = modelDb.getValue("A").copy(mmprojPath = null)
+        val failed = engine().generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        assertTrue(failed.error is InferenceError.Unsupported)
+        assertTrue((failed.error as InferenceError.Unsupported).detail.contains("mmproj"))
+        assertTrue(native.imagesSet.isEmpty())
+    }
+
+    @Test fun projectorThatDoesNotMatchFailsAndIsNotRetriedEveryTime() = runBlocking {
+        withVisionFiles()
+        native.mmprojOk = false
+        native.error = NativeError(NativeCodes.NO_VISION, "projector does not match")
+        val e = engine()
+        val f1 = e.generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        val f2 = e.generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        assertTrue(f1.error is InferenceError.Unsupported)
+        assertEquals(f1, f2)
+        assertEquals(1, native.mmprojLoads)
+        assertFalse(e.capabilities("A").supportsImages)
+        assertTrue(native.imagesSet.isEmpty())
+    }
+
+    @Test fun projectorWithoutVisionSupportIsRejected() = runBlocking {
+        withVisionFiles()
+        native.visionCapable = false
+        val f = engine().generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        assertTrue(f.error is InferenceError.Unsupported)
+    }
+
+    @Test fun buildWithoutNativeVisionIsReportedHonestly() = runBlocking {
+        withVisionFiles()
+        native.marker = ""
+        val f = engine().generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        assertTrue((f.error as InferenceError.Unsupported).detail.contains("does not include image support"))
+    }
+
+    @Test fun missingImageFileFailsBeforeNative() = runBlocking {
+        withVisionFiles()
+        picture.delete()
+        val f = engine().generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        assertTrue(f.error is InferenceError.Unsupported)
+        assertTrue(native.imagesSet.isEmpty())
+    }
+
+    @Test fun setImagesFailureIsReportedAndSessionFreed() = runBlocking {
+        withVisionFiles()
+        native.imagesOk = false
+        native.error = NativeError(NativeCodes.IMAGE_FAILED, "could not decode image")
+        val f = engine().generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        assertTrue(f.error is InferenceError.Unsupported)
+        assertEquals(1, native.sessionsFreed.get())
+    }
+
+    @Test fun notEnoughMemoryForProjectorIsOutOfMemory() = runBlocking {
+        withVisionFiles()
+        device.memory = MemoryStatus(totalBytes = 8_000_000_000, availBytes = 100_000_000)
+        val f = engine().generate(imageRequest()).toList().single() as GenerationEvent.Failed
+        assertTrue(f.error is InferenceError.OutOfMemory)
+        assertEquals(0, native.mmprojLoads)
     }
 }

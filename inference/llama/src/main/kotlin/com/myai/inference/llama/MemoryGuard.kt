@@ -57,6 +57,23 @@ object MemoryGuard {
         return null
     }
 
+    /** Extra working memory the image encoder needs on top of the projector weights. */
+    const val VISION_OVERHEAD_BYTES = 256L * 1024 * 1024
+
+    /**
+     * Null if OK. The projector weights are really allocated (not memory-mapped), so they must fit in the memory
+     * that is free right now. Unknown free memory (0) never blocks.
+     */
+    fun checkVision(mmprojBytes: Long, mem: MemoryStatus): String? {
+        if (mem.availBytes <= 0) return null
+        val need = mmprojBytes + VISION_OVERHEAD_BYTES
+        if (need > mem.availBytes) {
+            return "the image part of this model needs about ${gb(need)} but only ${gb(mem.availBytes)} is free " +
+                "right now. Close other apps or choose a smaller vision model."
+        }
+        return null
+    }
+
     fun effectiveThreads(requested: Int, cpuCores: Int): Int = requested.coerceIn(1, cpuCores.coerceAtLeast(1))
 
     private fun gb(bytes: Long) = String.format(Locale.ROOT, "%.1f GB", bytes / 1_000_000_000.0)

@@ -36,11 +36,47 @@ class ModelRepositoryImpl @Inject constructor(
         val name = queryDisplayName(u) ?: "model.gguf"
         require(name.endsWith(".gguf", ignoreCase = true)) { "Please choose a .gguf model file." }
         val dest = File(modelsDir(), "${Ids.new()}.gguf")
+        copyGguf(u, dest, "This file is not a valid GGUF model.")
+        val info = register(dest, name)
+        if (mmprojUri == null) info else try {
+            attachMmproj(info.id, mmprojUri)
+        } catch (e: Exception) {
+            // Do not leave a half-imported model behind when its vision file was refused.
+            remove(info.id, deleteFiles = true)
+            throw e
+        }
+    }
+
+    override suspend fun attachMmproj(modelId: String, mmprojUri: String): ModelInfo = withContext(Dispatchers.IO) {
+        val entity = dao.get(modelId) ?: throw IllegalArgumentException("Model not found.")
+        val model = entity.toModel()
+        require(model.source == ModelSource.LOCAL_GGUF) { "Only on-device models can be given image support." }
+        val u = Uri.parse(mmprojUri)
+        val name = queryDisplayName(u) ?: "mmproj.gguf"
+        require(name.endsWith(".gguf", ignoreCase = true)) { "Please choose the .gguf vision file (its name usually contains \"mmproj\")." }
+        val dest = File(modelsDir(), "${Ids.new()}.mmproj.gguf")
+        copyGguf(u, dest, "This file is not a valid GGUF vision file.")
+        val updated = model.copy(mmprojPath = dest.absolutePath, supportsImages = true)
+        dao.upsert(updated.toEntity())
+        entity.mmprojPath?.let { runCatching { File(it).delete() } }  // replaced projector
+        updated
+    }
+
+    override suspend fun removeMmproj(modelId: String): ModelInfo = withContext(Dispatchers.IO) {
+        val entity = dao.get(modelId) ?: throw IllegalArgumentException("Model not found.")
+        val updated = entity.toModel().copy(mmprojPath = null, supportsImages = false)
+        dao.upsert(updated.toEntity())
+        entity.mmprojPath?.let { runCatching { File(it).delete() } }
+        updated
+    }
+
+    /** Copies a picked file into private storage after checking the GGUF magic bytes; deletes [dest] on any failure. */
+    private fun copyGguf(source: Uri, dest: File, notGgufMessage: String) {
         try {
-            val input = context.contentResolver.openInputStream(u) ?: error("Cannot open the selected file.")
+            val input = context.contentResolver.openInputStream(source) ?: error("Cannot open the selected file.")
             input.use { src ->
                 val head = readHead(src)
-                require(head.contentEquals(GGUF_MAGIC)) { "This file is not a valid GGUF model." }
+                require(head.contentEquals(GGUF_MAGIC)) { notGgufMessage }
                 dest.outputStream().use { out ->
                     out.write(head)
                     src.copyTo(out, 1 shl 20)
@@ -50,7 +86,6 @@ class ModelRepositoryImpl @Inject constructor(
             dest.delete()
             throw e
         }
-        register(dest, name)
     }
 
     override suspend fun registerLocalFile(path: String, displayName: String?): ModelInfo =

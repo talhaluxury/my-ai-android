@@ -3,7 +3,7 @@
 A private AI assistant for Android. It runs open-source GGUF models on the phone with llama.cpp.
 No account, no API key, no subscription and no external AI service is needed.
 
-**Status: first skeleton (Agent 2), with Agent 3 hardening (`docs/AGENT3_HANDOFF.md`) and a reworked offline engine by Agent 4 (`docs/AGENT4_HANDOFF.md`, `docs/OFFLINE_ENGINE.md`).** The code was written but **has not been compiled or run yet**
+**Status: not yet built. Release prep by Agent 8; earlier: first skeleton (Agent 2), with Agent 3 hardening (`docs/AGENT3_HANDOFF.md`) and a reworked offline engine by Agent 4 (`docs/AGENT4_HANDOFF.md`, `docs/OFFLINE_ENGINE.md`).** The code was written but **has not been compiled or run yet**
 (no Android SDK in the environment where it was produced). The first GitHub Actions run is the real
 test; expect to fix a few compile errors, most likely at the llama.cpp JNI boundary. See "Known limits".
 
@@ -29,28 +29,26 @@ test; expect to fix a few compile errors, most likely at the llama.cpp JNI bound
 
 ## Build with GitHub Actions (recommended)
 
-1. Create a GitHub repository and push this project.
+1. Create a GitHub repository and push this project (see "Upload to GitHub").
 2. Open the **Actions** tab, run **Build APK** (it also runs on every push to `main`).
-3. Download the artifact `MyAI-debug-apk` and install `app-debug.apk` on your phone
-   (allow "install unknown apps" for your browser or file manager).
+3. Download the artifact `MyAI-debug-apk`, unzip it, and install `app-debug.apk` (docs/INSTALLATION.md).
 
-The workflow installs the SDK pieces with `scripts/setup-sdk.sh`, runs `scripts/setup-llama.sh` (clones llama.cpp; see below),
-and builds with Gradle 8.10.2. By default it uses the llama.cpp default branch and prints the exact version in the job summary; pin a release tag (`bNNNN`) in the workflow input or `LLAMA_CPP_REF` once a build passes. If the build fails, the job uploads a `MyAI-build-reports` artifact.
+Details, versions and local builds: [docs/BUILD.md](docs/BUILD.md). Signed releases: [docs/RELEASE.md](docs/RELEASE.md).
+If the build fails, download `MyAI-build-reports`. llama.cpp is pinned to tag `b13120` in `scripts/setup-llama.sh`.
 
-Signed release APK: add the secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`,
-then push a tag such as `v0.1.0`.
-
-## Build on your computer
+## Upload to GitHub
 
 ```bash
-./scripts/setup-llama.sh          # fetches llama.cpp into inference/llama/src/main/cpp/llama.cpp
-echo "sdk.dir=/path/to/Android/Sdk" > local.properties
-gradle wrapper --gradle-version 8.10.2   # one time; the wrapper jar is not shipped in this zip
-./gradlew :app:assembleDebug
-./gradlew testDebugUnitTest :core:domain:test
+cd MyAI
+git init -b main
+git add .
+git status            # check: no *.keystore, *.jks, *.gguf, local.properties
+git commit -m "Initial import of MY AI"
+git remote add origin https://github.com/<your-user>/<your-repo>.git
+git push -u origin main
 ```
 
-The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+Then open the **Actions** tab. Optionally run **Generate Gradle wrapper** once and commit the files it produces.
 
 ## First run
 
@@ -67,10 +65,7 @@ MY AI does not bundle or auto-download any model.
 
 - **Not compiled or tested yet.** Nothing here may be called "working" until CI is green and a real
   device test passes (`docs/TESTING.md`).
-- The llama.cpp version is not pinned to a verified API: the JNI code was written for the 2025 C API and was never compiled. `scripts/setup-llama.sh` uses the default branch unless `LLAMA_CPP_REF` is set (the earlier default tag `v1.0.0` is, as far as I know, not a llama.cpp release tag, so it always fell back to the default branch). The JNI file
-  `inference/llama/src/main/cpp/jni_bridge.cpp` is written against the current C API names
-  (`llama_model_load_from_file`, `llama_init_from_model`, `llama_vocab_*`, sampler chain). If the build
-  fails there, adapt that one file to the headers of the tag you use.
+- The llama.cpp tag `b13120` (pinned in `scripts/setup-llama.sh`) could not be checked or compiled against by Agent 8 (no network). If the tag cannot be fetched the script warns and falls back to the default branch (tag builds fail instead). If the build breaks in `jni_bridge.cpp`/`engine_core.cpp`, adapt them to the headers of the tag you use, or build with `-DMYAI_ENABLE_VISION=OFF`.
 - Speed depends on the phone. Expect a few tokens per second for small models. Default native build
   targets `armv8.2-a+dotprod`; change `GGML_CPU_ARM_ARCH` in the llama CMakeLists if a device crashes with SIGILL.
 - **Image understanding is not available.** The picker and preprocessor exist, but `LlamaEngine`
@@ -84,4 +79,14 @@ MY AI does not bundle or auto-download any model.
 - Chat search uses a simple text match, not the full-text index from the architecture.
 - No bundled Urdu font (system fonts are used).
 - Context is rebuilt for every message (no KV-cache reuse), so long chats get slower.
-- The Gradle wrapper jar is not included; use `gradle wrapper` once (CI does not need it).
+- The Gradle wrapper jar is not included; run the **Generate Gradle wrapper** workflow once (CI does not need it).
+
+
+## Memory and context
+Local chat memory, personal notes, budgeted context with digest of old messages, message search and "Clear conversation" are described in `docs/MEMORY_SYSTEM.md` (status and limits in `docs/AGENT5_HANDOFF.md`).
+
+Voice input/output and image understanding (optional, on-device) are described in `docs/VOICE_VISION.md`; status and untested parts are in `docs/AGENT6_HANDOFF.md`.
+
+## Current status (Agent 8)
+No verified APK yet: the Gradle build has not been run by any agent (see docs/KNOWN_ISSUES.md). Build with GitHub Actions and follow
+[docs/TESTING.md](docs/TESTING.md) for ARM64 phone tests and known limitations.

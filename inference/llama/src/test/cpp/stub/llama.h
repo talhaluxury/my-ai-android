@@ -6,6 +6,8 @@
 #include <cstdint>
 
 typedef int32_t llama_token;
+typedef int32_t llama_pos;
+typedef int32_t llama_seq_id;
 #define LLAMA_TOKEN_NULL -1
 
 enum ggml_log_level { GGML_LOG_LEVEL_NONE = 0, GGML_LOG_LEVEL_DEBUG = 1, GGML_LOG_LEVEL_INFO = 2,
@@ -68,3 +70,13 @@ llama_sampler *llama_sampler_init_temp(float t);
 llama_sampler *llama_sampler_init_dist(uint32_t seed);
 llama_token llama_sampler_sample(llama_sampler *s, llama_context *c, int32_t idx);
 void llama_sampler_free(llama_sampler *s);
+
+// --- batch_ext subset (used only by the image path) ---
+struct llama_batch_ext;
+enum llama_process_type { LLAMA_PROCESS_TYPE_ENCODE, LLAMA_PROCESS_TYPE_DECODE };
+llama_batch_ext *llama_batch_ext_init(llama_context *ctx);
+void llama_batch_ext_free(llama_batch_ext *b);
+int32_t llama_batch_ext_add_token(llama_batch_ext *b, llama_seq_id seq, llama_token tok);
+int32_t llama_batch_ext_set_pos(llama_batch_ext *b, int32_t idx, llama_pos *pos);
+int32_t llama_batch_ext_set_output_logits(llama_batch_ext *b, int32_t idx, bool v);
+int32_t llama_process(llama_context *c, llama_process_type t, llama_batch_ext *b);

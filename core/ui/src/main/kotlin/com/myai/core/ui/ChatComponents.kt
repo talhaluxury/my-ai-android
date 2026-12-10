@@ -112,21 +112,48 @@ fun ChatComposer(
     onAttach: (() -> Unit)? = null,
     onMic: (() -> Unit)? = null,
     listening: Boolean = false,
+    /** attachment id -> stored file path; when present the chip shows a picture preview. */
+    attachmentPaths: Map<String, String> = emptyMap(),
+    /** True when the attach button is shown but the chat's model cannot read pictures (tap explains why). */
+    attachDimmed: Boolean = false,
 ) {
     val c = MaterialTheme.colorScheme
-    val canSend = value.isNotBlank()
+    val canSend = value.isNotBlank() || attachments.isNotEmpty()
     Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), color = c.surfaceContainerHigh) {
         Column {
             if (attachments.isNotEmpty()) {
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, top = 10.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) { attachments.forEach { (id, label) -> AttachmentChip(label) { onRemoveAttachment(id) } } }
+                ) {
+                    attachments.forEach { (id, label) ->
+                        val path = attachmentPaths[id]
+                        if (path != null) {
+                            Box {
+                                AttachmentThumbnail(path, 64.dp)
+                                IconButton(
+                                    onClick = { onRemoveAttachment(id) },
+                                    modifier = Modifier.align(Alignment.TopEnd).size(28.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close, "Remove $label",
+                                        Modifier.size(18.dp).clip(CircleShape).background(c.surface.copy(alpha = 0.85f)).padding(2.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            AttachmentChip(label) { onRemoveAttachment(id) }
+                        }
+                    }
+                }
             }
             Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.Bottom) {
                 if (onAttach != null) {
                     IconButton(onClick = onAttach, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, "Attach image", tint = c.onSurfaceVariant)
+                        Icon(
+                            Icons.Rounded.AddPhotoAlternate, "Attach image",
+                            tint = if (attachDimmed) c.outline else c.onSurfaceVariant,
+                        )
                     }
                 }
                 BasicTextField(

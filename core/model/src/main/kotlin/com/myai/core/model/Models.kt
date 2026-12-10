@@ -28,6 +28,10 @@ data class Conversation(
     val pinned: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
+    /** Condensed digest of the oldest messages that no longer fit the context window (null = none yet). */
+    val summary: String? = null,
+    /** `createdAt` of the newest message already covered by [summary]; 0 when there is no summary. */
+    val summarizedUpTo: Long = 0,
 ) {
     companion object {
         const val DEFAULT_TITLE = "New chat"
@@ -77,6 +81,14 @@ data class MemoryFact(
     val content: String,
     val enabled: Boolean,
     val createdAt: Long,
+    val updatedAt: Long = createdAt,
+)
+
+/** A message that matched a chat search, with a short excerpt around the match. */
+data class MessageHit(
+    val conversationId: String,
+    val conversationTitle: String,
+    val snippet: String,
 )
 
 const val DEFAULT_SYSTEM_PROMPT =
@@ -98,4 +110,14 @@ data class AppSettings(
     val threads: Int = 4,
     val historyMessageLimit: Int = 20,
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+    /** Voice input: require the on-device recognizer (Android 13+); never fall back to a network recognizer. */
+    val sttOnDeviceOnly: Boolean = true,
+    /** Voice input: send the recognised text straight away instead of leaving it in the box for review. */
+    val voiceAutoSend: Boolean = true,
+    /** Voice output language tag (e.g. "en-US", "ur-PK"); null = follow the language of each reply. */
+    val ttsLocale: String? = null,
+    /** Voice output: name of a specific installed voice; null = the engine's default for the language. */
+    val ttsVoice: String? = null,
+    val ttsRate: Float = 1.0f,
+    val ttsPitch: Float = 1.0f,
 )

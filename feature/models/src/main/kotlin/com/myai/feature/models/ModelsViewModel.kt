@@ -84,6 +84,38 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
+    /** Adds the vision file (mmproj .gguf) of a model so it can be asked about pictures. */
+    fun attachVision(model: ModelInfo, uri: String) {
+        local.update { it.copy(importing = true, message = null) }
+        viewModelScope.launch {
+            try {
+                repo.attachMmproj(model.id, uri)
+                local.update {
+                    it.copy(message = "Image support added to ${model.displayName}. It is checked when you first send a picture.")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                local.update { it.copy(message = e.message ?: "Could not add the vision file.") }
+            } finally {
+                local.update { it.copy(importing = false) }
+            }
+        }
+    }
+
+    fun removeVision(model: ModelInfo) {
+        viewModelScope.launch {
+            try {
+                repo.removeMmproj(model.id)
+                local.update { it.copy(message = "Image support removed from ${model.displayName}.") }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                local.update { it.copy(message = e.message ?: "Could not remove the vision file.") }
+            }
+        }
+    }
+
     fun startDownload(url: String, sha256: String?) {
         if (local.value.download != null) return
         local.update { it.copy(download = DownloadUi(url, 0, -1), message = null) }

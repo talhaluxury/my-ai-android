@@ -39,6 +39,20 @@ interface LlamaNative {
     /** Safe from any thread while the session is alive. */
     fun cancel(session: Long)
     fun free(session: Long)
+
+    // ---- image understanding (defaults = "not supported", so fakes written before it keep compiling) ----
+
+    /** Loads the vision projector of [model]. False means failure (see [lastError]); text keeps working. */
+    fun loadMmproj(model: Long, path: String, nThreads: Int): Boolean = false
+
+    /** True only when a projector is loaded and it can read images. */
+    fun supportsVision(model: Long): Boolean = false
+
+    /** Text that stands for one image in a prompt. Empty = this build cannot read images. */
+    fun mediaMarker(): String = ""
+
+    /** Attaches image files to a session. The prompt must hold exactly one [mediaMarker] per path, in order. */
+    fun setImages(session: Long, paths: List<String>): Boolean = paths.isEmpty()
 }
 
 @Singleton
@@ -87,4 +101,14 @@ class JniLlamaNative @Inject constructor() : LlamaNative {
     override fun cancel(session: Long) = LlamaBridge.nativeCancel(session)
 
     override fun free(session: Long) = LlamaBridge.nativeFree(session)
+
+    override fun loadMmproj(model: Long, path: String, nThreads: Int): Boolean =
+        LlamaBridge.nativeLoadMmproj(model, path.toByteArray(Charsets.UTF_8), nThreads)
+
+    override fun supportsVision(model: Long): Boolean = LlamaBridge.nativeSupportsVision(model)
+
+    override fun mediaMarker(): String = LlamaBridge.nativeMediaMarker()?.let { String(it, Charsets.UTF_8) }.orEmpty()
+
+    override fun setImages(session: Long, paths: List<String>): Boolean =
+        LlamaBridge.nativeSetImages(session, paths.map { it.toByteArray(Charsets.UTF_8) }.toTypedArray())
 }

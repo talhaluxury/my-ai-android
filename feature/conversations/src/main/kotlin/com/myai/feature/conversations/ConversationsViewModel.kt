@@ -1,5 +1,10 @@
 package com.myai.feature.conversations
 
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.FlowPreview
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.myai.core.domain.ConversationRepository
@@ -23,9 +28,11 @@ data class ConversationsUiState(
     val conversations: List<Conversation> = emptyList(),
     val query: String = "",
     val hasModels: Boolean = true,
+    /** conversationId -> excerpt of the newest message that matched the current search. */
+    val snippets: Map<String, String> = emptyMap(),
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class ConversationsViewModel @Inject constructor(
     private val repo: ConversationRepository,
@@ -35,11 +42,24 @@ class ConversationsViewModel @Inject constructor(
 
     private val query = MutableStateFlow("")
 
+    // The typed text updates the field at once; the database is only queried after a short pause in typing.
+    private val searchTerm = query.debounce(SEARCH_DEBOUNCE_MS).distinctUntilChanged()
+
+    private val snippets = searchTerm.flatMapLatest { q ->
+        if (q.isBlank()) {
+            flowOf(emptyMap<String, String>())
+        } else {
+            repo.searchMessages(q).map { hits -> hits.groupBy { it.conversationId }.mapValues { it.value.first().snippet } }
+                .catch { emit(emptyMap<String, String>()) }
+        }
+    }
+
     val state: StateFlow<ConversationsUiState> = combine(
-        query.flatMapLatest { q -> if (q.isBlank()) repo.observeAll() else repo.search(q) },
+        searchTerm.flatMapLatest { q -> if (q.isBlank()) repo.observeAll() else repo.search(q) },
         query,
         models.observeInstalled().map { it.isNotEmpty() },
-    ) { list, q, hasModels -> ConversationsUiState(list, q, hasModels) }
+        snippets,
+    ) { list, q, hasModels, snips -> ConversationsUiState(list, q, hasModels, if (q.isBlank()) emptyMap() else snips) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ConversationsUiState())
 
     fun setQuery(q: String) {
@@ -56,4 +76,8 @@ class ConversationsViewModel @Inject constructor(
     fun rename(id: String, title: String) = viewModelScope.launch { repo.rename(id, title) }
     fun setPinned(id: String, pinned: Boolean) = viewModelScope.launch { repo.setPinned(id, pinned) }
     fun delete(id: String) = viewModelScope.launch { repo.delete(id) }
+
+    private companion object {
+        const val SEARCH_DEBOUNCE_MS = 250L
+    }
 }

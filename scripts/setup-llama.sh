@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Fetches llama.cpp into the llama module's cpp directory.
 #
-#   LLAMA_CPP_REF=<tag-or-branch> ./scripts/setup-llama.sh    pin a specific version (recommended)
-#   ./scripts/setup-llama.sh                                    use the default branch (NOT reproducible)
+#   ./scripts/setup-llama.sh                                    use the pinned default below
+#   LLAMA_CPP_REF=<tag-or-branch> ./scripts/setup-llama.sh    use another version
 #
-# llama.cpp release tags look like "b1234". The JNI bridge (jni_bridge.cpp) was written against the current
-# C API and has not been compiled yet, so after the first green build, copy the "llama.cpp ready:" line from
-# the log and pin that tag in LLAMA_CPP_REF (and in the workflow input default) so builds stay reproducible.
+# Default: tag b13120. engine_core.cpp (text + image path, libmtmd) and jni_bridge.cpp were compiled against the
+# real headers of exactly this tag in a host check (-fsyntax-only for the JNI file, full compile + link for the
+# engine core). Newer tags may change the llama.cpp / libmtmd API; if a newer one breaks the build, go back to
+# this tag or build with -DMYAI_ENABLE_VISION=OFF.
 set -uo pipefail
 
-REF="${LLAMA_CPP_REF:-}"
+REF="${LLAMA_CPP_REF:-b13120}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/inference/llama/src/main/cpp/llama.cpp"
 URL="https://github.com/ggml-org/llama.cpp"
@@ -26,7 +27,11 @@ if [ -n "$REF" ]; then
   if git clone --depth 1 --branch "$REF" "$URL" "$DEST"; then
     fetched=1
   else
-    echo "WARNING: ref '$REF' could not be fetched; falling back to the default branch."
+    echo "::warning title=llama.cpp tag not found::ref '$REF' could not be fetched. Falling back to the default branch, so this build is NOT reproducible and the JNI code may not match its API."
+    if [ "${LLAMA_CPP_STRICT:-0}" = "1" ]; then
+      echo "LLAMA_CPP_STRICT=1: refusing to fall back to the default branch."
+      exit 1
+    fi
   fi
 fi
 

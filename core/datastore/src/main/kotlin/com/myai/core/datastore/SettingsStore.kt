@@ -39,6 +39,12 @@ class SettingsStore @Inject constructor(
         val threads = intPreferencesKey("threads")
         val history = intPreferencesKey("history_message_limit")
         val system = stringPreferencesKey("system_prompt")
+        val sttOnDevice = booleanPreferencesKey("stt_on_device_only")
+        val voiceAutoSend = booleanPreferencesKey("voice_auto_send")
+        val ttsLocale = stringPreferencesKey("tts_locale")
+        val ttsVoice = stringPreferencesKey("tts_voice")
+        val ttsRate = floatPreferencesKey("tts_rate")
+        val ttsPitch = floatPreferencesKey("tts_pitch")
     }
 
     override val settings: Flow<AppSettings> = context.settingsDataStore.data.map { it.toSettings() }
@@ -59,6 +65,12 @@ class SettingsStore @Inject constructor(
             prefs[Keys.threads] = next.threads
             prefs[Keys.history] = next.historyMessageLimit
             prefs[Keys.system] = next.systemPrompt
+            prefs[Keys.sttOnDevice] = next.sttOnDeviceOnly
+            prefs[Keys.voiceAutoSend] = next.voiceAutoSend
+            setOrRemove(prefs, Keys.ttsLocale, next.ttsLocale)
+            setOrRemove(prefs, Keys.ttsVoice, next.ttsVoice)
+            prefs[Keys.ttsRate] = next.ttsRate
+            prefs[Keys.ttsPitch] = next.ttsPitch
         }
     }
 
@@ -83,6 +95,12 @@ class SettingsStore @Inject constructor(
             threads = this[Keys.threads] ?: d.threads,
             historyMessageLimit = this[Keys.history] ?: d.historyMessageLimit,
             systemPrompt = this[Keys.system] ?: d.systemPrompt,
+            sttOnDeviceOnly = this[Keys.sttOnDevice] ?: d.sttOnDeviceOnly,
+            voiceAutoSend = this[Keys.voiceAutoSend] ?: d.voiceAutoSend,
+            ttsLocale = this[Keys.ttsLocale],
+            ttsVoice = this[Keys.ttsVoice],
+            ttsRate = this[Keys.ttsRate] ?: d.ttsRate,
+            ttsPitch = this[Keys.ttsPitch] ?: d.ttsPitch,
         )
     }
 }

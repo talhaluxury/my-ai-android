@@ -55,6 +55,9 @@ class OnlineEngine @Inject constructor(
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
+        // A redirect could move the conversation to a host or scheme that ServerUrlPolicy never checked.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val _state = MutableStateFlow<EngineState>(EngineState.Idle)
@@ -109,12 +112,17 @@ class OnlineEngine @Inject constructor(
             )
         }.toString()
 
-        val req = Request.Builder()
+        val req = try { Request.Builder()
             .url(endpoint(provider.baseUrl))
             .post(body.toRequestBody("application/json".toMediaType()))
             .header("Accept", "text/event-stream")
             .apply { if (!token.isNullOrBlank()) header("Authorization", "Bearer $token") }
             .build()
+        } catch (e: IllegalArgumentException) {
+            // No exception text: it can contain the access token.
+            emit(GenerationEvent.Failed(InferenceError.Unsupported("The server address or access token has invalid characters.")))
+            return@flow
+        }
 
         val call = client.newCall(req)
         val completion = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }

@@ -335,7 +335,10 @@ private fun HistorySidebar(state: ConversationsUiState, actions: HistoryActions)
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            is HistoryRow.Item -> ConversationRow(r.conversation, actions, Modifier.padding(horizontal = 8.dp))
+                            is HistoryRow.Item -> ConversationRow(
+                                r.conversation, actions, Modifier.padding(horizontal = 8.dp),
+                                snippet = state.snippets[r.conversation.id],
+                            )
                         }
                     }
                 }
@@ -384,7 +387,12 @@ private fun FooterLink(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 }
 
 @Composable
-private fun ConversationRow(c: Conversation, actions: HistoryActions, modifier: Modifier = Modifier) {
+private fun ConversationRow(
+    c: Conversation,
+    actions: HistoryActions,
+    modifier: Modifier = Modifier,
+    snippet: String? = null,
+) {
     var menu by remember { mutableStateOf(false) }
     Row(
         modifier
@@ -397,13 +405,23 @@ private fun ConversationRow(c: Conversation, actions: HistoryActions, modifier: 
         if (c.pinned) {
             Icon(Icons.Rounded.PushPin, "Pinned", Modifier.padding(end = 10.dp).size(16.dp), tint = MaterialTheme.colorScheme.primary)
         }
-        Text(
-            c.title,
-            Modifier.weight(1f).padding(vertical = 12.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
-        )
+        Column(Modifier.weight(1f).padding(vertical = 12.dp)) {
+            Text(
+                c.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
+            )
+            if (!snippet.isNullOrBlank()) {
+                Text(
+                    snippet.replace('\n', ' '),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Box {
             IconButton(onClick = { menu = true }) {
                 Icon(Icons.Rounded.MoreVert, "Options for ${c.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant)

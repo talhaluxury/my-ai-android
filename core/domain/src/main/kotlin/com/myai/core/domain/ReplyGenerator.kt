@@ -67,8 +67,41 @@ class ReplyGenerator @Inject constructor(
 
         val engine = router.engineFor(model)
         val history = messages.getAll(conversationId)
-        val facts = if (s.memoryEnabled) memory.getEnabled() else emptyList()
-        val turns = promptBuilder.build(conversation, history, facts, s, engine.capabilities(model.id))
+        val facts = if (s.memoryEnabled) {
+            try {
+                memory.getEnabled()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList() // memory is optional: a read failure must never block a reply
+            }
+        } else {
+            emptyList()
+        }
+        // The engine only learns whether a local model has a working projector when it loads the model, which
+        // happens below. Until then the stored model record (a projector file was attached) is the best answer.
+        val caps = engine.capabilities(model.id).let {
+            if (model.source == ModelSource.LOCAL_GGUF) it.copy(supportsImages = model.supportsImages) else it
+        }
+        // Never answer a picture question with a model that cannot see: say so instead of ignoring the image.
+        val newest = history.lastOrNull { it.role == Role.USER }
+        if (newest != null && newest.attachments.isNotEmpty() && !caps.supportsImages) {
+            val why = (imageSupportOf(model) as? ImageSupport.Unavailable)?.reason
+                ?: "This model cannot look at images."
+            emit(SendProgress.Failed(InferenceError.Unsupported(why)))
+            return@flow
+        }
+        val plan = promptBuilder.plan(conversation, history, facts, s, caps)
+        val turns = plan.turns
+        if (plan.summaryChanged) {
+            try {
+                conversations.setSummary(conversationId, plan.summary, plan.summarizedUpTo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The digest is rebuilt on the next reply; failing to store it is not fatal.
+            }
+        }
 
         val assistant = Message(
             id = Ids.new(),
@@ -105,7 +138,7 @@ class ReplyGenerator @Inject constructor(
                     temperature = s.temperature,
                     topP = s.topP,
                     maxNewTokens = s.maxNewTokens,
-                    contextWindow = s.contextWindow,
+                    contextWindow = plan.windowTokens,
                 ),
             )
             engine.generate(request).collect { event ->

@@ -18,6 +18,15 @@ object LlamaBridge {
 
     /** [nCtxTrain, nLayer, nEmbd, nHead, nHeadKv, sizeBytes, nParams], or null. */
     external fun nativeModelInfo(model: Long): LongArray?
+    /** Loads a vision projector (mmproj) for a loaded model. False = see [nativeLastError]; the text model stays usable. */
+    external fun nativeLoadMmproj(model: Long, path: ByteArray, nThreads: Int): Boolean
+    external fun nativeSupportsVision(model: Long): Boolean
+
+    /** The text that stands for one image inside a prompt; empty when the build has no vision support. */
+    external fun nativeMediaMarker(): ByteArray?
+
+    /** Attaches UTF-8 image paths to a session before [nativePrefill]; the prompt needs one marker per image. */
+    external fun nativeSetImages(session: Long, paths: Array<ByteArray>): Boolean
     external fun nativeLastErrorCode(): Int
     external fun nativeLastError(): ByteArray
     external fun nativeFormatPrompt(model: Long, roles: Array<ByteArray>, contents: Array<ByteArray>): ByteArray?

@@ -12,12 +12,29 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE archived = 0 ORDER BY pinned DESC, updatedAt DESC")
     fun observeAll(): Flow<List<ConversationEntity>>
 
+    /** [q] must already be LIKE-escaped with `\` (see [escapeLike]). */
     @Query(
-        "SELECT * FROM conversations WHERE archived = 0 AND (title LIKE '%' || :q || '%' " +
-            "OR id IN (SELECT conversationId FROM messages WHERE content LIKE '%' || :q || '%')) " +
+        "SELECT * FROM conversations WHERE archived = 0 AND (title LIKE '%' || :q || '%' ESCAPE '\\' " +
+            "OR id IN (SELECT conversationId FROM messages WHERE content LIKE '%' || :q || '%' ESCAPE '\\')) " +
             "ORDER BY pinned DESC, updatedAt DESC",
     )
     fun search(q: String): Flow<List<ConversationEntity>>
+
+    /**
+     * Newest matching messages with a ~200 character excerpt cut inside SQLite, so a huge message is never
+     * copied into memory. [q] is LIKE-escaped, [raw] is the same text unescaped (for locating the excerpt).
+     */
+    @Query(
+        "SELECT m.conversationId AS conversationId, c.title AS title, " +
+            "substr(m.content, max(1, instr(lower(m.content), lower(:raw)) - 40), 200) AS snippet " +
+            "FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+            "WHERE c.archived = 0 AND m.content LIKE '%' || :q || '%' ESCAPE '\\' " +
+            "ORDER BY m.createdAt DESC LIMIT :limit",
+    )
+    fun searchMessages(q: String, raw: String, limit: Int): Flow<List<MessageHitRow>>
+
+    @Query("UPDATE conversations SET summary = :summary, summarizedUpTo = :upTo WHERE id = :id")
+    suspend fun setSummary(id: String, summary: String?, upTo: Long)
 
     @Query("SELECT * FROM conversations WHERE id = :id")
     fun observe(id: String): Flow<ConversationEntity?>
@@ -100,6 +117,10 @@ abstract class MessageDao {
     @Query("SELECT localPath FROM attachments")
     abstract suspend fun allAttachmentPaths(): List<String>
 
+    /** Removes every message (attachments cascade) of one conversation; the conversation itself stays. */
+    @Query("DELETE FROM messages WHERE conversationId = :cid")
+    abstract suspend fun clear(cid: String)
+
     /** A reply still marked STREAMING when the app starts belongs to a process that died. */
     @Query("UPDATE messages SET status = 'INTERRUPTED' WHERE status = 'STREAMING'")
     abstract suspend fun markStaleStreamingInterrupted(): Int
@@ -152,9 +173,22 @@ interface MemoryFactDao {
     @Query("UPDATE memory_facts SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: String, enabled: Boolean)
 
+    @Query("UPDATE memory_facts SET content = :content, updatedAt = :now WHERE id = :id")
+    suspend fun updateContent(id: String, content: String, now: Long)
+
+    @Query("SELECT COUNT(*) FROM memory_facts")
+    suspend fun count(): Int
+
+    @Query("SELECT COUNT(*) FROM memory_facts WHERE lower(content) = lower(:content) AND id != :exceptId")
+    suspend fun countSame(content: String, exceptId: String): Int
+
     @Query("DELETE FROM memory_facts WHERE id = :id")
     suspend fun delete(id: String)
 
     @Query("DELETE FROM memory_facts")
     suspend fun deleteAll()
 }
+
+/** Escapes `\`, `%` and `_` so user text is matched literally by `LIKE ... ESCAPE '\'`. */
+fun escapeLike(text: String): String =
+    text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

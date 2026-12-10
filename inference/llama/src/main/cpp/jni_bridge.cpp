@@ -90,6 +90,65 @@ Java_com_myai_inference_llama_LlamaBridge_nativeModelInfo(JNIEnv *env, jobject, 
     return arr;
 }
 
+// Loads a vision projector (mmproj GGUF) for an already loaded model. false = see nativeLastError*.
+// The text model stays usable either way.
+JNIEXPORT jboolean JNICALL
+Java_com_myai_inference_llama_LlamaBridge_nativeLoadMmproj(JNIEnv *env, jobject, jlong ptr, jbyteArray jpath,
+                                                           jint nThreads) {
+    try {
+        myai::Error e;
+        const bool ok = myai::load_mmproj(reinterpret_cast<myai::Model *>(ptr), from_bytes(env, jpath), nThreads, e);
+        set_error(e);
+        return ok ? JNI_TRUE : JNI_FALSE;
+    } catch (const std::bad_alloc &) {
+        set_error(myai::ERR_OUT_OF_MEMORY, "Out of memory while loading the vision projector.");
+    } catch (...) {
+        set_error(myai::ERR_FAILED, "Unexpected native error while loading the vision projector.");
+    }
+    return JNI_FALSE;
+}
+
+// True only when a projector is loaded and it reports vision support.
+JNIEXPORT jboolean JNICALL
+Java_com_myai_inference_llama_LlamaBridge_nativeSupportsVision(JNIEnv *, jobject, jlong ptr) {
+    auto *m = reinterpret_cast<myai::Model *>(ptr);
+    return (m != nullptr && m->vision) ? JNI_TRUE : JNI_FALSE;
+}
+
+// The text that stands for one image in a prompt (empty when the build has no vision).
+JNIEXPORT jbyteArray JNICALL
+Java_com_myai_inference_llama_LlamaBridge_nativeMediaMarker(JNIEnv *env, jobject) {
+    try {
+        return to_bytes(env, myai::media_marker());
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+// Attaches image file paths (UTF-8) to a session created by nativeCreateSession, before nativePrefill.
+// The prompt must contain exactly one media marker per image.
+JNIEXPORT jboolean JNICALL
+Java_com_myai_inference_llama_LlamaBridge_nativeSetImages(JNIEnv *env, jobject, jlong ptr, jobjectArray jpaths) {
+    try {
+        auto *s = reinterpret_cast<myai::Session *>(ptr);
+        if (s == nullptr) return JNI_FALSE;
+        std::vector<std::string> paths;
+        const jsize n = jpaths == nullptr ? 0 : env->GetArrayLength(jpaths);
+        for (jsize i = 0; i < n; i++) {
+            auto p = static_cast<jbyteArray>(env->GetObjectArrayElement(jpaths, i));
+            paths.push_back(from_bytes(env, p));
+            env->DeleteLocalRef(p);
+        }
+        s->images = std::move(paths);
+        return JNI_TRUE;
+    } catch (const std::bad_alloc &) {
+        set_error(myai::ERR_OUT_OF_MEMORY, "Out of memory.");
+    } catch (...) {
+        set_error(myai::ERR_FAILED, "Unexpected native error.");
+    }
+    return JNI_FALSE;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_myai_inference_llama_LlamaBridge_nativeLastErrorCode(JNIEnv *, jobject) {
     std::lock_guard<std::mutex> lock(g_err_mu);

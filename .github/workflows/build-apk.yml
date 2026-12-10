@@ -1,5 +1,8 @@
 name: Build APK
 
+# Builds the debug APK on every push to main and on manual runs.
+# Pushing a tag such as v0.1.0 additionally builds a SIGNED release APK, but only if the four signing
+# secrets exist (see docs/RELEASE.md). Nothing here claims the APK works: install it and follow docs/TESTING.md.
 on:
   push:
     branches: [main]
@@ -7,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       llama_ref:
-        description: "llama.cpp tag to build against (release tags look like b1234). Empty = default branch."
+        description: "llama.cpp tag to build against (bNNNN). Empty = the tag pinned in scripts/setup-llama.sh."
         required: false
         default: ""
 
@@ -18,9 +21,12 @@ concurrency:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     permissions:
-      contents: write
+      contents: write   # only used to publish a GitHub Release for v* tags
+    env:
+      # Tag builds must be reproducible: fail instead of silently using llama.cpp's default branch.
+      LLAMA_CPP_STRICT: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +34,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-
 
       - name: Install Android SDK, NDK and CMake
         run: ./scripts/setup-sdk.sh
@@ -38,19 +43,35 @@ jobs:
           LLAMA_CPP_REF: ${{ github.event.inputs.llama_ref }}
         run: ./scripts/setup-llama.sh
 
+      # Gradle dependency + build cache (the action manages cache keys itself).
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
 
       - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: APK summary
+        if: success()
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          {
+            echo "### Debug APK built"
+            echo "- file: \`$APK\`"
+            echo "- size: $(du -h "$APK" | cut -f1)"
+            echo "- sha256: \`$(sha256sum "$APK" | cut -d' ' -f1)\`"
+            echo "- ABIs inside: \`$(unzip -l "$APK" | grep -o 'lib/[^/]*/' | sort -u | tr '\n' ' ')\`"
+            echo ""
+            echo "Built, not tested. Install it and run the checklist in docs/TESTING.md."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: MyAI-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
-      # On failure, keep the compiler/KSP/CMake reports so the error can be read without re-running.
+      # On failure keep the compiler / KSP / CMake reports so the error can be read without re-running.
       - name: Upload build reports (failure only)
         if: failure()
         uses: actions/upload-artifact@v4
@@ -62,13 +83,16 @@ jobs:
             **/build/outputs/logs/**
             inference/llama/.cxx/**/*.log
 
-      # Release build only when a version tag is pushed AND signing secrets exist.
+      # ---- Release (tags only, and only when signing secrets are configured) ----
       - name: Decode keystore
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then echo "No keystore secret; skipping release build."; exit 0; fi
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning title=No release built::KEYSTORE_BASE64 secret is not set, so no signed release APK was built."
+            exit 0
+          fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
           echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
 
@@ -78,7 +102,15 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle --no-daemon :app:assembleRelease
+        run: gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Upload release APK
+        if: startsWith(github.ref, 'refs/tags/v') && env.KEYSTORE_PATH != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyAI-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') && env.KEYSTORE_PATH != ''

@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -76,6 +78,12 @@ fun ModelsScreen(onBack: () -> Unit, onOpenSettings: () -> Unit = {}, vm: Models
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importModel(uri.toString())
+    }
+    var visionTarget by remember { mutableStateOf<ModelInfo?>(null) }
+    val visionPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = visionTarget
+        visionTarget = null
+        if (uri != null && target != null) vm.attachVision(target, uri.toString())
     }
     val shown = state.models.filter { it.mode() == mode }
     val busy = state.importing || state.download != null
@@ -178,6 +186,16 @@ fun ModelsScreen(onBack: () -> Unit, onOpenSettings: () -> Unit = {}, vm: Models
                         }
                     }
                 }
+                if (mode == AiMode.OFFLINE && shown.isNotEmpty()) {
+                    item {
+                        Text(
+                            "To ask about pictures, use a vision-language model and add its matching mmproj .gguf file " +
+                                "(tap the picture button on the model). Both files must come from the same model.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 items(shown, key = { it.id }) { m ->
                     ModelCard(
                         name = m.displayName,
@@ -188,6 +206,18 @@ fun ModelsScreen(onBack: () -> Unit, onOpenSettings: () -> Unit = {}, vm: Models
                         badge = if (m.id == state.defaultModelId) "Default" else null,
                         onClick = { vm.setDefault(m.id) },
                         trailing = {
+                            if (m.source == ModelSource.LOCAL_GGUF) {
+                                if (m.supportsImages) {
+                                    IconButton(onClick = { vm.removeVision(m) }) {
+                                        Icon(Icons.Rounded.BrokenImage, "Remove image support from ${m.displayName}")
+                                    }
+                                } else {
+                                    IconButton(onClick = {
+                                        visionTarget = m
+                                        visionPicker.launch(arrayOf("*/*"))
+                                    }) { Icon(Icons.Rounded.AddPhotoAlternate, "Add image support to ${m.displayName}") }
+                                }
+                            }
                             IconButton(onClick = { removing = m }) { Icon(Icons.Rounded.DeleteOutline, "Remove ${m.displayName}") }
                         },
                     )

@@ -1,5 +1,7 @@
 package com.myai.feature.settings
 
+import com.myai.core.model.MemoryFact
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +19,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import android.speech.tts.TextToSpeech
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +70,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
     var confirmDeleteChats by remember { mutableStateOf(false) }
     var confirmClearMemory by remember { mutableStateOf(false) }
     var addingFact by remember { mutableStateOf(false) }
+    var editingFact by remember { mutableStateOf<MemoryFact?>(null) }
     var editingPrompt by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -151,7 +159,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
                 item { SectionHeader("Memory") }
                 item {
                     SettingsGroup {
-                        SettingsSwitchRow("Use memory in chats", "Facts below are added to the system prompt.", s.memoryEnabled) { on ->
+                        SettingsSwitchRow("Use memory in chats", "Notes below are sent to the model with each reply. Off = none are used. Nothing is ever saved automatically.", s.memoryEnabled) { on ->
                             vm.update { it.copy(memoryEnabled = on) }
                         }
                         state.facts.forEach { f ->
@@ -159,6 +167,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
                             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(f.content, Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
                                 Switch(checked = f.enabled, onCheckedChange = { vm.setFactEnabled(f.id, it) })
+                                IconButton(onClick = { editingFact = f }) { Icon(Icons.Rounded.Edit, "Edit note") }
                                 IconButton(onClick = { vm.deleteFact(f.id) }) { Icon(Icons.Rounded.DeleteOutline, "Delete fact") }
                             }
                         }
@@ -168,21 +177,132 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
                 }
 
                 // ---- Voice ---------------------------------------------------------------
-                item { SectionHeader("Voice") }
+                item { SectionHeader("Voice input") }
                 item {
                     SettingsGroup {
-                        SettingsSwitchRow("Read replies aloud", "Uses the Android text-to-speech engine.", s.ttsEnabled) { on ->
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Speech input language", style = MaterialTheme.typography.bodyLarge)
+                            ChoicePills(
+                                options = listOf<Pair<String?, String>>(
+                                    null to "Auto",
+                                    "en-US" to "English",
+                                    "ur-PK" to "Urdu",
+                                    "en-IN" to "Roman Urdu",
+                                ),
+                                selected = s.sttLocale,
+                                onSelect = { tag -> vm.update { it.copy(sttLocale = tag) } },
+                            )
+                            Text(
+                                "Urdu is written in Urdu script. Roman Urdu has no recognizer of its own: it uses the English (India) " +
+                                    "recognizer, which only approximates it. Offline use needs the language pack installed in your " +
+                                    "phone's voice settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            "On-device recognition only",
+                            "Android 13 or newer: never use a network recognizer. On older Android the phone may still use its " +
+                                "speech service (for example Google's) if the offline pack is missing.",
+                            s.sttOnDeviceOnly,
+                        ) { on -> vm.update { it.copy(sttOnDeviceOnly = on) } }
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            "Send voice messages automatically",
+                            "Off: the recognised text stays in the message box so you can check it first.",
+                            s.voiceAutoSend,
+                        ) { on -> vm.update { it.copy(voiceAutoSend = on) } }
+                    }
+                }
+
+                item { SectionHeader("Voice output") }
+                item {
+                    var pickingVoice by remember { mutableStateOf(false) }
+                    val voices by vm.voices.collectAsStateWithLifecycle()
+                    val ctx = LocalContext.current
+                    SettingsGroup {
+                        SettingsSwitchRow("Read replies aloud", "Speaks each new reply with the Android text-to-speech engine.", s.ttsEnabled) { on ->
                             vm.update { it.copy(ttsEnabled = on) }
                         }
                         SettingsDivider()
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Speech input language", style = MaterialTheme.typography.bodyLarge)
+                            Text("Voice language", style = MaterialTheme.typography.bodyLarge)
                             ChoicePills(
-                                options = listOf<Pair<String?, String>>(null to "Auto", "en-US" to "English", "ur-PK" to "Urdu"),
-                                selected = s.sttLocale,
-                                onSelect = { tag -> vm.update { it.copy(sttLocale = tag) } },
+                                options = listOf<Pair<String?, String>>(
+                                    null to "Same as reply",
+                                    "en-US" to "English",
+                                    "ur-PK" to "Urdu",
+                                    "en-IN" to "Roman Urdu",
+                                ),
+                                selected = s.ttsLocale,
+                                onSelect = { tag -> vm.update { it.copy(ttsLocale = tag, ttsVoice = null) } },
+                            )
+                            Text(
+                                "Roman Urdu is read by an English (India) voice. Urdu needs an Urdu voice installed on the phone.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        SettingsDivider()
+                        ActionRow("Voice", s.ttsVoice ?: "Default voice for the language") {
+                            vm.loadVoices()
+                            pickingVoice = true
+                        }
+                        SettingsDivider()
+                        SettingsSliderRow("Speed", "%.1fx".format(s.ttsRate), s.ttsRate, 0.5f..2.0f, steps = 14) { v ->
+                            vm.update { it.copy(ttsRate = v) }
+                        }
+                        SettingsSliderRow("Pitch", "%.1f".format(s.ttsPitch), s.ttsPitch, 0.5f..2.0f, steps = 14) { v ->
+                            vm.update { it.copy(ttsPitch = v) }
+                        }
+                        SettingsDivider()
+                        ActionRow("Play a sample", null) { vm.playSample() }
+                        SettingsDivider()
+                        ActionRow("Install or manage voices", "Opens the phone's text-to-speech settings") {
+                            val install = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            try {
+                                ctx.startActivity(install)
+                            } catch (e: android.content.ActivityNotFoundException) {
+                                try {
+                                    ctx.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                } catch (e2: android.content.ActivityNotFoundException) {
+                                    // nothing on this phone can open it; the sample button still shows what is installed
+                                }
+                            }
+                        }
+                    }
+                    if (pickingVoice) {
+                        val language = s.ttsLocale?.substringBefore('-')
+                        val shown = voices.filter { language == null || it.localeTag.substringBefore('-') == language }
+                        AlertDialog(
+                            onDismissRequest = { pickingVoice = false },
+                            title = { Text("Choose a voice") },
+                            text = {
+                                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                                    item {
+                                        TextButton(onClick = { vm.update { it.copy(ttsVoice = null) }; pickingVoice = false }) {
+                                            Text("Default voice for the language")
+                                        }
+                                    }
+                                    if (shown.isEmpty()) {
+                                        item {
+                                            Text(
+                                                "No installed voices found for this language.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    items(shown, key = { it.id }) { v ->
+                                        TextButton(onClick = { vm.update { it.copy(ttsVoice = v.id) }; pickingVoice = false }) {
+                                            Text(v.displayName + " (" + v.id + ")" + if (v.requiresNetwork) " · needs internet" else "")
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = { TextButton(onClick = { pickingVoice = false }) { Text("Close") } },
+                        )
                     }
                 }
 
@@ -191,7 +311,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
                 item {
                     SettingsGroup {
                         Text(
-                            "Chats, memory and models stay on this device. No analytics, no account, no cloud backup.",
+                            "Chats, memory and models stay on this device. Memory features work fully offline. No analytics, no account, no cloud backup.",
                             Modifier.padding(16.dp),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -199,7 +319,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
                         SettingsDivider()
                         ActionRow("Delete all chats", null, destructive = true) { confirmDeleteChats = true }
                         SettingsDivider()
-                        ActionRow("Clear memory", null, destructive = true) { confirmClearMemory = true }
+                        ActionRow("Clear memory notes", null, destructive = true) { confirmClearMemory = true }
                     }
                 }
 
@@ -239,12 +359,16 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
             { confirmDeleteChats = false }) { vm.deleteAllChats(); confirmDeleteChats = false }
     }
     if (confirmClearMemory) {
-        ConfirmDialog("Clear memory?", "All saved memory facts will be removed.", "Clear",
+        ConfirmDialog("Clear memory?", "All saved memory notes will be removed. Your chats are not affected.", "Clear",
             { confirmClearMemory = false }) { vm.clearMemory(); confirmClearMemory = false }
     }
     if (addingFact) {
         TextInputDialog("Add a memory fact", "e.g. I prefer Roman Urdu", onDismiss = { addingFact = false },
             onConfirm = { vm.addFact(it); addingFact = false })
+    }
+    editingFact?.let { f ->
+        TextInputDialog("Edit memory note", "Note", initial = f.content, onDismiss = { editingFact = null },
+            onConfirm = { vm.editFact(f.id, it); editingFact = null })
     }
     if (editingPrompt) {
         TextInputDialog("System prompt", "Instructions for the AI", initial = s.systemPrompt, singleLine = false,

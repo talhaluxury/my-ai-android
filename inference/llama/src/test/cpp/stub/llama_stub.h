@@ -19,6 +19,19 @@ struct StubConfig {
     int ctx_freed = 0;
     int models_freed = 0;
     int samplers_freed = 0;
+    // --- vision (libmtmd stub) ---
+    bool mtmd_init_fails = false;
+    bool mtmd_vision = true;
+    bool unreadable_image = false;
+    bool video_image = false;
+    int tokenize_rc = 0;
+    int eval_fail_at = -1;                 // index of the eval_chunk call that fails (-1 = never)
+    int eval_calls = 0;
+    int image_chunk_tokens = 10;
+    int mtmd_freed = 0, bitmaps_made = 0, bitmaps_freed = 0, chunks_freed = 0;
+    int batch_ext_decodes = 0;
+    std::vector<int> batch_positions;      // positions given to llama_batch_ext_set_pos
+    std::function<void(int)> on_eval;      // called with eval call index
     void reset() { *this = StubConfig(); }
 };
 extern StubConfig g_stub;

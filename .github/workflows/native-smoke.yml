@@ -8,10 +8,18 @@ on:
       llama_ref:
         description: "llama.cpp tag to build against (bNNNN). Empty = default branch."
         required: false
-        default: ""
+        default: "b13120"
       model_url:
         description: "Direct https link to a small .gguf instruct model (your choice; check its licence)."
         required: true
+      mmproj_url:
+        description: "Optional: direct link to the matching mmproj .gguf. With image_url it also runs the image test."
+        required: false
+        default: ""
+      image_url:
+        description: "Optional: direct link to a small JPEG/PNG for the image test."
+        required: false
+        default: ""
 
 jobs:
   smoke:
@@ -33,3 +41,12 @@ jobs:
         run: curl -fL --retry 3 -o model.gguf "$MODEL_URL"
       - name: Run smoke test
         run: build/smoke/myai_smoke model.gguf
+      - name: Run image test (only when mmproj_url and image_url are given)
+        if: ${{ github.event.inputs.mmproj_url != '' && github.event.inputs.image_url != '' }}
+        env:
+          MMPROJ_URL: ${{ github.event.inputs.mmproj_url }}
+          IMAGE_URL: ${{ github.event.inputs.image_url }}
+        run: |
+          curl -fL --retry 3 -o mmproj.gguf "$MMPROJ_URL"
+          curl -fL --retry 3 -o picture.img "$IMAGE_URL"
+          build/smoke/myai_smoke model.gguf --image mmproj.gguf picture.img

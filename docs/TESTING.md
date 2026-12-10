@@ -44,3 +44,50 @@ None of these has been run against real llama.cpp yet. On a real ARM64 phone, re
 
 ## Known gaps
 Image understanding is not implemented in the engine; voice depends on device language packs.
+
+
+## Memory and context (Agent 5)
+- `python3 scripts/test-memory-sql.py` — real SQLite: v1->v2 migration, every Room `@Query`, search/summary/clear/edit. Needs only Python 3. Runs in CI.
+- `gradle :core:domain:test` — `ContextPlanTest` (budget, digest, recall, truncation, per-conversation isolation) and
+  `MemoryLogicTest` (secret detector, relevance, token maths, digest, memory use cases). Written, **not yet run**.
+- Manual on device: save a note from a chat message; try saving "my password is abc123" (must be refused); edit and
+  delete a note; switch memory off and confirm the model no longer knows the note; chat 50+ turns and ask about an early fact;
+  search for a word from an old message; Clear conversation mid-reply; kill and reopen the app.
+
+## Voice and vision (Agent 6)
+Automated (run on a host, no phone): `scripts/test-native.sh` (includes the image path against stubbed libmtmd),
+`:core:domain:test`, `:inference:llama:testDebugUnitTest`.
+Manual checklist (needs a device; none of this has been run yet):
+1. Mic button -> permission prompt. Deny twice -> banner offers "Open settings". Allow -> "Listening", speak, text appears.
+2. Flight mode + On-device only ON: recognition works if an offline pack is installed, otherwise a clear error.
+3. Settings: switch language to Urdu / Roman Urdu; check results. Auto-send OFF keeps text in the box.
+4. Tap the speaker on a reply: audio plays; pause/resume repeats the sentence; stop stops. Code blocks not read.
+5. Settings > Voice output: change voice/speed/pitch, play sample. Pick a language with no voice -> error shown.
+6. Text-only model: tap attach -> explanation. Vision model + mmproj: attach, ask, answer refers to the picture.
+7. Wrong mmproj -> clear error on first image send; text chat still works afterwards.
+8. Rotate phone/EXIF-rotated photo, PNG with transparency, very large photo: all attach quickly.
+
+## Agent 7: QA status and ARM64 phone test
+
+Run here: `scripts/test-native.sh` (stubbed llama.cpp, ASan/UBSan) and `scripts/test-memory-sql.py`: passed.
+NOT run: Gradle build, any Kotlin unit test (including the new ones), emulator or device tests. No Android SDK/network.
+
+### On the phone (arm64-v8a, Android 8+; 6 GB RAM or more advised)
+1. GitHub > Actions > Build APK > Run workflow. Download `MyAI-debug-apk`, unzip, install.
+2. Import a small GGUF (about 1B parameters, Q4). Turn on airplane mode and chat.
+3. Press Stop while the model loads and mid-reply; send again. Repeat 5 times and watch for growing memory.
+4. Swipe the app away mid-reply; reopen. The reply must show as stopped.
+5. Check history, rename, delete, and a saved memory fact after a reboot.
+6. Deny the microphone once, then permanently; check both messages.
+7. Attach an image with a text-only model: it must be refused.
+8. Try a model larger than free RAM: expect an error, not a crash.
+9. Online: `http://192.168.x.x:8080` works with offline-only off; `http://example.com` is refused.
+
+## Known limitations (Agent 7)
+- Never compiled with Gradle; Compose screens may have compile errors.
+- Regenerate deletes the old answer before knowing a new one can be produced.
+- Cleartext traffic is enabled in the manifest for LAN servers; only the app's URL check restricts it.
+- Chats, memory and attachments are not encrypted by the app (Android sandbox and device encryption only).
+- Redirecting servers are refused: enter the final server address.
+- No ViewModel, Room or Compose instrumentation tests. Model import has no storage pre-check.
+- No automated test covers the redirect, downloader or ViewModel fixes.

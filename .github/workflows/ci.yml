@@ -24,6 +24,9 @@ jobs:
       - name: Native engine logic tests (host, stubbed llama.h)
         run: ./scripts/test-native.sh
 
+      - name: Memory database tests (real SQLite, no Android needed)
+        run: python3 scripts/test-memory-sql.py
+
       - name: Fetch llama.cpp
         run: ./scripts/setup-llama.sh
 

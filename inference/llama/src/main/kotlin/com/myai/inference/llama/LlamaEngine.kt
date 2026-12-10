@@ -65,6 +65,13 @@ class LlamaEngine @Inject constructor(
     @Volatile private var loadedId: String? = null
     @Volatile private var meta: ModelMeta? = null
 
+    // Vision projector state of the loaded model. Written only under [mutex], on the inference thread.
+    // The projector is loaded lazily, on the first request that contains an image, so text-only chats with a
+    // vision model do not pay its memory cost.
+    @Volatile private var visionReady = false
+    private var visionFailure: InferenceError? = null
+    private var visionAttemptKey: String? = null
+
     @Volatile private var active: Session? = null
 
     init {
@@ -74,7 +81,10 @@ class LlamaEngine @Inject constructor(
     override fun capabilities(modelId: String): EngineCapabilities {
         val trained = meta?.takeIf { loadedId == modelId }?.nCtxTrain?.takeIf { it > 0 }
         val max = (trained ?: DEFAULT_MAX_CONTEXT.toLong()).coerceAtMost(DEFAULT_MAX_CONTEXT.toLong()).toInt()
-        return EngineCapabilities(supportsImages = false, supportsStreaming = true, maxContext = max)
+        // True only once the projector of this model is really loaded. Callers that must decide before the first
+        // load (ReplyGenerator) use the stored ModelInfo instead; generate() still refuses images if loading fails.
+        val images = visionReady && loadedId == modelId
+        return EngineCapabilities(supportsImages = images, supportsStreaming = true, maxContext = max)
     }
 
     override suspend fun load(modelId: String) {
@@ -135,18 +145,23 @@ class LlamaEngine @Inject constructor(
             }
             if (ptr == 0L) throw InferenceException(NativeErrorMapper.toInferenceError(native.lastError()))
 
-            val m = native.modelInfo(ptr)
-            if (m != null) {
-                val nCtx = settings.settings.first().contextWindow
-                val problem = MemoryGuard.checkContext(m, nCtx, device.memory(), modelAlreadyInMemory = false)
-                if (problem != null) {
-                    native.freeModel(ptr)
-                    throw InferenceException(InferenceError.OutOfMemory(problem))
+            // Until the engine adopts it, ptr must be freed on every exit (including cancellation).
+            var adopted = false
+            try {
+                val m = native.modelInfo(ptr)
+                if (m != null) {
+                    val nCtx = settings.settings.first().contextWindow
+                    MemoryGuard.checkContext(m, nCtx, device.memory(), modelAlreadyInMemory = false)?.let {
+                        throw InferenceException(InferenceError.OutOfMemory(it))
+                    }
                 }
+                modelPtr = ptr
+                loadedId = modelId
+                meta = m
+                adopted = true
+            } finally {
+                if (!adopted) native.freeModel(ptr)
             }
-            modelPtr = ptr
-            loadedId = modelId
-            meta = m
             _state.value = EngineState.Ready(modelId)
         } catch (e: InferenceException) {
             _state.value = EngineState.Error(e.error)
@@ -166,10 +181,56 @@ class LlamaEngine @Inject constructor(
     }
 
     private fun freeLocked() {
-        if (modelPtr != 0L) native.freeModel(modelPtr)
+        if (modelPtr != 0L) native.freeModel(modelPtr)  // also frees the vision projector, if any
         modelPtr = 0L
         loadedId = null
         meta = null
+        visionReady = false
+        visionFailure = null
+        visionAttemptKey = null
+    }
+
+    /**
+     * Makes sure the loaded model has a working vision projector. Null = ready, otherwise the reason it is not.
+     * A failed attempt is remembered for the same projector file so every message does not retry a slow load,
+     * but replacing the file (Models > add image support) makes the next request try again.
+     */
+    private suspend fun ensureVisionLocked(modelId: String, threads: Int): InferenceError? {
+        if (visionReady) return null
+        val info = models.get(modelId) ?: return InferenceError.NoModel
+        val projector = info.mmprojPath?.let { File(it) }
+        if (projector == null || !projector.isFile) {
+            return unsupported("This model has no vision file (mmproj). Open Models and add the matching mmproj .gguf.").error
+        }
+        val key = "${projector.absolutePath}|${projector.length()}|${projector.lastModified()}"
+        if (visionAttemptKey == key) visionFailure?.let { return it }
+        visionAttemptKey = key
+        visionFailure = null
+
+        MemoryGuard.checkVision(projector.length(), device.memory())?.let {
+            return InferenceError.OutOfMemory(it).also { e -> visionFailure = e }
+        }
+        val ok = try {
+            native.loadMmproj(modelPtr, projector.absolutePath, MemoryGuard.effectiveThreads(threads, device.cpuCores))
+        } catch (e: LinkageError) {
+            return InferenceError.Unsupported("The native llama.cpp library is not available on this device.")
+                .also { visionFailure = it }
+        }
+        if (!ok || !native.supportsVision(modelPtr)) {
+            val err = native.lastError()
+            val reason = when (val mapped = NativeErrorMapper.toInferenceError(err)) {
+                is InferenceError.OutOfMemory -> mapped
+                else -> InferenceError.Unsupported(
+                    "Image support could not be loaded" +
+                        (err.message.trim().takeIf { it.isNotEmpty() }?.let { ": $it" } ?: ".") +
+                        " The mmproj file must come from the same model as the .gguf it is added to.",
+                )
+            }
+            visionFailure = reason
+            return reason
+        }
+        visionReady = true
+        return null
     }
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
@@ -193,10 +254,25 @@ class LlamaEngine @Inject constructor(
                 }
             }
 
+            val imagePaths = request.turns.flatMap { it.imagePaths }
+            val marker = if (imagePaths.isEmpty()) "" else native.mediaMarker()
+            if (imagePaths.isNotEmpty()) {
+                val problem = when {
+                    marker.isBlank() -> unsupported("This build of the app does not include image support.").error
+                    imagePaths.any { !File(it).isFile } ->
+                        unsupported("An attached image file is missing. Attach the picture again.").error
+                    else -> ensureVisionLocked(request.modelId, s.threads)
+                }
+                if (problem != null) {
+                    emit(GenerationEvent.Failed(problem))
+                    return@withLock
+                }
+            }
+
             val prompt = native.formatPrompt(
                 modelPtr,
                 request.turns.map { it.role.name.lowercase() },
-                request.turns.map { it.text },
+                request.turns.map { ImagePrompt.content(it.text, it.imagePaths.size, marker) },
             )
             val handle = native.createSession(
                 modelPtr,
@@ -210,6 +286,12 @@ class LlamaEngine @Inject constructor(
             )
             if (handle == 0L) {
                 emit(GenerationEvent.Failed(NativeErrorMapper.toInferenceError(native.lastError())))
+                return@withLock
+            }
+            if (imagePaths.isNotEmpty() && !native.setImages(handle, imagePaths)) {
+                val err = native.lastError()
+                native.free(handle)
+                emit(GenerationEvent.Failed(NativeErrorMapper.toInferenceError(err)))
                 return@withLock
             }
 
@@ -243,10 +325,11 @@ class LlamaEngine @Inject constructor(
     /** Prompt processing, token streaming, stop sequences, final status. The session is closed by the caller. */
     private suspend fun FlowCollector<GenerationEvent>.stream(session: Session, request: GenerationRequest) {
         val handle = session.handle
+        val hasImages = request.turns.any { it.imagePaths.isNotEmpty() }
         if (!native.prefill(handle)) {
             val err = native.lastError()
             currentCoroutineContext().ensureActive()  // cancelled by the collector: end silently
-            emit(GenerationEvent.Failed(failureFor(err)))
+            emit(GenerationEvent.Failed(failureFor(err, hasImages)))
             return
         }
 
@@ -270,7 +353,7 @@ class LlamaEngine @Inject constructor(
         val status = if (stoppedByFilter) NativeCodes.NONE else native.status(handle)
         if (status != NativeCodes.NONE) {
             currentCoroutineContext().ensureActive()
-            emit(GenerationEvent.Failed(failureFor(native.lastError())))
+            emit(GenerationEvent.Failed(failureFor(native.lastError(), hasImages)))
             return
         }
 
@@ -281,11 +364,15 @@ class LlamaEngine @Inject constructor(
     }
 
     /** A native CANCELLED that the collector did not ask for means unload/switch stopped the reply. */
-    private fun failureFor(err: NativeError): InferenceError =
-        if (err.code == NativeCodes.CANCELLED) {
-            InferenceError.Unknown("Generation was stopped because the model was unloaded or switched.")
-        } else {
-            NativeErrorMapper.toInferenceError(err)
+    private fun failureFor(err: NativeError, hasImages: Boolean = false): InferenceError =
+        when {
+            err.code == NativeCodes.CANCELLED ->
+                InferenceError.Unknown("Generation was stopped because the model was unloaded or switched.")
+            err.code == NativeCodes.PROMPT_TOO_LONG && hasImages -> InferenceError.Unsupported(
+                "The picture and the chat do not fit the context window. Raise the context size in Settings " +
+                    "(4096 is a good start for pictures), use a smaller picture, or start a new chat.",
+            )
+            else -> NativeErrorMapper.toInferenceError(err)
         }
 
     private fun unsupported(msg: String) = InferenceException(InferenceError.Unsupported(msg))
